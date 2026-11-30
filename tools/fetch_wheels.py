@@ -53,7 +53,7 @@ MANIFEST = ADDON_DIR / "blender_manifest.toml"
 
 #: Every bundled package, by PyPI name. Add a dependency here *and* to pyproject.toml.
 PACKAGES: tuple[str, ...] = (
-    "tabulate",
+    "eclipse-zenoh",
 )
 
 #: In Blender's own Python already. Never bundle these.
@@ -63,7 +63,7 @@ HOST_PROVIDED = (
 )
 
 PYTHON_VERSION = "3.13"
-ABI = "cp313"
+ABI = "abi3"
 
 #: Blender platform -> pip --platform tags, most specific first. Linux manylinux tags match
 #: literally, so every glibc minor up to Blender's baseline (2.28) is named.
