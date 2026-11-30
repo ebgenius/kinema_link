@@ -1,0 +1,64 @@
+[project]
+name = "blender-extension-template"
+version = "0.1.0"
+description = "A starting point for Blender extensions: a uv dev setup, bundled wheels, and every place an add-on can show up in Blender's UI."
+readme = "README.md"
+requires-python = "==3.13.*"   # must match Blender 5.2 LTS, which embeds CPython 3.13
+license = { text = "GPL-3.0-or-later" }
+authors = [{ name = "Eugenio Bernardi" }]
+
+# This project is never pip-installed. Runtime dependencies reach users as wheels bundled
+# inside the extension zip: tools/fetch_wheels.py downloads the versions uv.lock pins and
+# lists them in blender_manifest.toml. Declaring them here gives the dev venv the same
+# versions, which is what the tests run against.
+dependencies = [
+    "tabulate",   # formats the NumPy-vs-mathutils report; the bundled-wheel example
+]
+
+[dependency-groups]
+dev = [
+    "fake-bpy-module-latest",  # bpy stubs, for the IDE and type checker
+    # Blender 5.2 ships NumPy 2.3.4 in its own Python. It is here only so the unit tests
+    # can import it outside Blender. Never bundle it: extensions.blender.org rejects a
+    # wheel for anything Blender already provides.
+    "numpy==2.3.4",
+    "pytest",
+    "ruff",
+    # tools/fetch_wheels.py runs `pip download`; uv venvs have no pip of their own.
+    "pip",
+    "debugpy",                 # tools/dev.py debug: a DAP server inside Blender, for any editor
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pyright]
+# For Pylance, pyright and basedpyright: find the venv, and with it the bpy stubs, without
+# activating it first.
+venvPath = "."
+venv = ".venv"
+include = ["src", "tests", "tools"]
+typeCheckingMode = "basic"
+# Switched off where Blender's dynamic API, not the code, is what a static checker trips on:
+# - properties are declared as annotations, `name: FloatProperty(...)`, read at registration;
+reportInvalidTypeForm = "none"
+# - context.active_object and friends are Optional, but an operator's poll() rules out None;
+reportOptionalMemberAccess = "none"
+# - Scene.template and the like exist only once registered, helper mixins add attributes
+#   such as `filepath`, and the stubs do not know every attribute of every Blender version;
+reportAttributeAccessIssue = "none"
+# - bpy, mathutils and friends are stub-only outside Blender.
+reportMissingModuleSource = "none"
+# The stubs are stricter than Blender about some arguments (a NumPy row where a sequence of
+# floats is accepted): still shown, as warnings.
+reportArgumentType = "warning"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,5 @@
+# LF everywhere, whatever core.autocrlf says: Blender, Python and uv read it on every OS.
+* text=auto eol=lf
+*.png binary
+*.whl binary
+*.zip binary
