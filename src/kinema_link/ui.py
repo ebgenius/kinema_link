@@ -4,7 +4,7 @@ from bpy.props import EnumProperty
 from bpy.types import Operator, Panel, UIList
 
 from . import runtime
-from .properties import MESSAGES
+from .properties import MESSAGES, is_subscriber
 
 
 def _channel(scene):
@@ -163,7 +163,7 @@ class KINEMA_LINK_UL_channels(UIList):
         self, _context, layout, _data, item, _icon, _active_data, _active_propname, index
     ):
         link = runtime.active
-        icon = "EXPORT" if item.direction == "PUB" else "IMPORT"
+        icon = "IMPORT" if is_subscriber(item) else "EXPORT"
         if link is not None and index < len(link.streams) and link.streams[index].error:
             icon = "ERROR"
         layout.label(text=item.name, icon=icon)
@@ -223,6 +223,8 @@ class KINEMA_LINK_PT_channels(Panel):
         if channel.message != "TRAJECTORY":
             config.prop(channel, "direction")
             config.prop(channel, "rate")
+        if is_subscriber(channel) and channel.message in {"JOINT_STATE", "TF"}:
+            config.prop(channel, "record_source_time")
         config.prop(channel, "key")
         if channel.message in {"JOINT_STATE", "TRAJECTORY", "BOOL", "FLOAT64"}:
             config.prop(channel, "object")

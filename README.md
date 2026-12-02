@@ -25,7 +25,7 @@ Publishing uses frame-change and dependency graph updates with a rate cap. When 
 
 ## Record
 
-Connect a subscriber and press **Record**. Link writes the incoming joint channels or custom properties to native Blender keyframes. With an external clock, the followed frame determines the keyframe position. Otherwise recording starts at the current frame and advances by elapsed time at the scene FPS. Press **Stop Recording**, disconnect, and save the blend. Move to the recorded frames to play or render them. Use editable targets and a recording range where you want the new keys.
+Connect a subscriber and press **Record**. Link writes the incoming joint channels or custom properties to native Blender keyframes. With an external clock, JointState and TF subscriptions use nonzero header stamps to place keys at the source frame. Leave **Record Source Time** enabled for scene-time headers. Turn it off for wall-clock headers. Zero stamps and signals without headers use the current followed frame. Without an external clock, recording starts at the current frame and advances by elapsed time at the scene FPS. Press **Stop Recording**, disconnect, and save the blend. Move to the recorded frames to play or render them. Use editable targets and a recording range where you want the new keys.
 
 ## ROS 2 DDS bridge
 

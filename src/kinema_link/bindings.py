@@ -9,6 +9,7 @@ import bpy
 import numpy as np
 
 from . import cdr, kinema_api
+from .properties import is_subscriber
 
 
 def fps(scene):
@@ -20,8 +21,12 @@ def scene_time(scene):
     return round(frame * cdr.NSEC / fps(scene))
 
 
+def frame_at_time(scene, stamp):
+    return scene.frame_start + (stamp / cdr.NSEC) * fps(scene)
+
+
 def _set_frame(scene, stamp):
-    frame = scene.frame_start + (stamp / cdr.NSEC) * fps(scene)
+    frame = frame_at_time(scene, stamp)
     whole = math.floor(frame)
     if (whole, frame - whole) != (scene.frame_current, scene.frame_subframe):
         scene.frame_set(whole, subframe=frame - whole)
@@ -62,7 +67,7 @@ def _set_joints(api, rig, joints, values, frame):
         for joint in joints:
             bone = rig.pose.bones[joint.bone]
             path = "location" if joint.type == "prismatic" else "rotation_euler"
-            bone.keyframe_insert(data_path=path, index=1, frame=frame, group=bone.name)
+            _insert_key(bone, path, frame, group=bone.name, index=1)
 
 
 def _scalar(obj, path):
@@ -90,6 +95,11 @@ def _check_property(obj, name, default):
         raise ValueError(f"{obj.name}: existing custom property {name!r} has an incompatible type")
 
 
+def _insert_key(target, path, frame, **kwargs):
+    if not target.keyframe_insert(data_path=path, frame=frame, **kwargs):
+        raise ValueError(f"{target.name}: failed to insert keyframe for {path} at frame {frame}")
+
+
 def _set_property(obj, name, value, frame):
     _check_property(obj, name, value)
     previous = obj.get(name)
@@ -101,7 +111,10 @@ def _set_property(obj, name, value, frame):
         obj[name] = value
         obj.update_tag()
     if frame is not None:
-        obj.keyframe_insert(data_path=_property_path(name), frame=frame, group="Kinema Link")
+        path = _property_path(name)
+        indices = range(len(value)) if isinstance(value, tuple) else (-1,)
+        for index in indices:
+            _insert_key(obj, path, frame, group="Kinema Link", index=index)
 
 
 def _frame_name(name):
@@ -113,12 +126,15 @@ def _frame_name(name):
 def _read_tf(scene, depsgraph, parent, header, targets):
     scale = scene.unit_settings.scale_length
     root = parent.evaluated_get(depsgraph).matrix_world if parent is not None else None
-    inverse = root.inverted() if root is not None else None
+    root_location, root_rotation, _ = root.decompose() if root is not None else (None, None, None)
+    inverse = root_rotation.inverted() if root_rotation is not None else None
     transforms = []
     for child, obj in targets.items():
         world = obj.evaluated_get(depsgraph).matrix_world
-        matrix = inverse @ world if inverse is not None else world
-        location, q, _ = matrix.decompose()
+        location, q, _ = world.decompose()
+        if inverse is not None:
+            location = inverse @ (location - root_location)
+            q = inverse @ q
         rotation = (q.x, q.y, q.z, q.w)
         transforms.append(cdr.Transform(header, child, tuple(location * scale), rotation))
     return tuple(transforms)
@@ -128,7 +144,7 @@ POSE_PROPERTIES = (("kinema_link_translation", (0.0,) * 3),
                    ("kinema_link_rotation", (0.0, 0.0, 0.0, 1.0)))
 
 
-def _set_tf(frame_id, targets, transforms, frame):
+def _set_tf(frame_id, targets, transforms, record_at, use_source_time):
     updates = {}
     for transform in transforms:
         if transform.header.frame_id != frame_id or transform.child not in targets:
@@ -144,11 +160,17 @@ def _set_tf(frame_id, targets, transforms, frame):
             _check_property(obj, name, default)
         updates[transform.child] = transform
 
+    recorded = None
     for child, transform in updates.items():
+        stamp = transform.header.stamp if use_source_time else None
+        frame = record_at(stamp) if record_at is not None else None
         for (name, _), value in zip(
             POSE_PROPERTIES, (transform.translation, transform.rotation), strict=True
         ):
             _set_property(targets[child], name, value, frame)
+        if frame is not None:
+            recorded = frame if recorded is None else max(recorded, frame)
+    return recorded
 
 
 @dataclass
@@ -161,7 +183,8 @@ class Binding:
 
 def bind(scene, channel):
     kind = channel.message
-    incoming = channel.direction == "SUB"
+    incoming = is_subscriber(channel)
+    use_source_time = channel.record_source_time
     encode = partial(cdr.encode, kind)
     decode = partial(cdr.decode, kind)
     clocked = any(item.message == "CLOCK" for item in scene.kinema_link.channels)
@@ -187,8 +210,8 @@ def bind(scene, channel):
         if not targets:
             raise ValueError("Add at least one object to the TF channel")
         if incoming:
-            return Binding(decode=decode, apply=lambda value, frame: _set_tf(
-                frame_id, targets, value, frame
+            return Binding(decode=decode, apply=lambda value, record_at: _set_tf(
+                frame_id, targets, value, record_at, use_source_time
             ))
         parent = _object(scene, channel.parent) if channel.parent is not None else None
         if parent in targets.values():
@@ -205,14 +228,16 @@ def bind(scene, channel):
         joints = _rig_joints(api, obj)
         names = tuple(joint.name for joint in joints)
         if kind == "TRAJECTORY":
-            if incoming:
-                raise ValueError("JointTrajectory is a publish channel")
             return Binding(trajectory=(api, obj, names, channel.frame_step))
         codec = cdr.JointPositions(names)
         if incoming:
-            return Binding(decode=codec.decode, apply=lambda value, frame: _set_joints(
-                api, obj, joints, value, frame
-            ))
+            def apply_joint_state(sample, record_at):
+                stamp, values = sample
+                frame = record_at(stamp if use_source_time else None) if record_at else None
+                _set_joints(api, obj, joints, values, frame)
+                return frame
+
+            return Binding(decode=codec.decode_stamped, apply=apply_joint_state)
         return Binding(read=lambda depsgraph: codec.encode(
             stamp(), _read_joints(api, obj, depsgraph)
         ))
@@ -222,10 +247,12 @@ def bind(scene, channel):
         name = channel.property_name
         _check_property(obj, name, coerce(0))
 
-        def apply(value, frame):
+        def apply(value, record_at):
             if not math.isfinite(value):
                 raise ValueError("Signal must be finite")
+            frame = record_at() if record_at is not None else None
             _set_property(obj, name, coerce(value), frame)
+            return frame
 
         return Binding(decode=decode, apply=apply)
     path = channel.path

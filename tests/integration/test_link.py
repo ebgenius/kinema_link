@@ -181,8 +181,8 @@ def test_pose_signal_clock(scene):
     boolean = _channel(scene, "BOOL", "SUB", "signal", rig)
     boolean.property_name = "contact"
     boolean_binding = bindings.bind(scene, boolean)
-    boolean_binding.apply(True, 1)
-    boolean_binding.apply(False, 2)
+    boolean_binding.apply(True, lambda: 1)
+    boolean_binding.apply(False, lambda: 2)
     scene.frame_set(1)
     assert rig["contact"] is True
 
@@ -197,10 +197,11 @@ def test_pose_signal_clock(scene):
     assert transform.translation == (1.0, 2.0, 3.0)
     pose.direction = "SUB"
     tf = bindings.bind(scene, pose)
-    tf.apply((transform,), 2)
+    tf.apply((transform,), lambda _stamp: 2)
     assert tuple(rig["kinema_link_translation"]) == transform.translation
     assert tuple(rig["kinema_link_rotation"]) == transform.rotation
-    tf.apply((cdr.Transform(transform.header, "rig", (4.0, 5.0, 6.0), transform.rotation),), 3)
+    later = cdr.Transform(transform.header, "rig", (4.0, 5.0, 6.0), transform.rotation)
+    tf.apply((later,), lambda _stamp: 3)
     scene.frame_set(2)
     assert tuple(rig["kinema_link_translation"]) == transform.translation
 
@@ -219,7 +220,12 @@ def test_trajectory(scene, kinema):
     scene.frame_start = 1
     scene.frame_set(13)
     kinema.set_joint_values(rig, [0.25, 0.75])
-    animation = _channel(scene, "TRAJECTORY", "PUB", "traj", rig)
+    animation = _channel(scene, "JOINT_STATE", "SUB", "traj", rig)
+    animation.message = "TRAJECTORY"
+    assert animation.direction == "PUB"
+    # A saved channel from before the update callback still binds as Publish.
+    animation.direction = "SUB"
+    assert not load("properties").is_subscriber(animation)
     scene.frame_end = 6
     animation.frame_step = 2
     configuration = bindings.bind(scene, animation).trajectory
@@ -229,6 +235,127 @@ def test_trajectory(scene, kinema):
     assert trajectory.points[0].positions == (0.25, 0.75)
     assert trajectory.points[-1].time == round(5 * cdr.NSEC / 24)
     assert scene.frame_current == scene.frame_start + 12
+
+
+def _receive(link, writer, stream, payload, now=None):
+    previous = stream.next_at
+    now = max(time.monotonic(), previous) if now is None else now
+    writer.put(payload)
+
+    def received():
+        link.receive(now)
+        return stream.next_at > previous
+
+    _wait(received)
+
+
+def _curve(obj, path, index=0):
+    return obj.animation_data.action.fcurve_ensure_for_datablock(obj, path, index=index)
+
+
+def test_failed_signal_key_and_stopped_recording_leave_end_frame_alone(scene):
+    import bpy
+
+    cdr, runtime, transport = (load(name) for name in ("cdr", "runtime", "transport"))
+    target = bpy.data.objects.new("Signal target", None)
+    scene.collection.objects.link(target)
+    _channel(scene, "FLOAT64", "SUB", "signal", target)
+    scene.frame_start = 1
+    scene.frame_end = 10
+    scene.frame_set(1)
+    router, scene.kinema_link.endpoint = _router()
+    writer = transport.publisher(router, "signal")
+    try:
+        runtime.start(scene)
+        link = runtime.active
+        stream, = link.incoming
+        _wait(lambda: writer.matching_status.matching)
+        link.start_recording()
+        _receive(link, writer, stream, cdr.encode("FLOAT64", 1.0), now=link.recording[0])
+        assert link.record_frame == 1
+        curve = _curve(target, '["signal"]')
+        curve.lock = True
+        now = stream.next_at
+        link.recording = (now, 100)
+        _receive(link, writer, stream, cdr.encode("FLOAT64", 2.0), now=now)
+        assert "failed to insert keyframe" in stream.error
+        assert target["signal"] == 2.0
+        assert link.record_frame == 1
+        assert scene.frame_end == 10
+        assert [point.co.x for point in curve.keyframe_points] == [1]
+
+        curve.lock = False
+        _receive(link, writer, stream, cdr.encode("FLOAT64", 3.0), now=stream.next_at)
+        assert not stream.error
+        assert link.record_frame == scene.frame_end == 100
+        assert bpy.ops.kinema_link.record() == {"FINISHED"}
+        scene.frame_end = 20
+        _receive(link, writer, stream, cdr.encode("FLOAT64", 4.0))
+        assert scene.frame_end == 20
+        assert [point.co.x for point in curve.keyframe_points] == [1, 100]
+    finally:
+        runtime.stop()
+        router.close()
+
+
+def test_scene_stamped_joint_keys_follow_the_sample(scene, kinema):
+    cdr, runtime, transport = (load(name) for name in ("cdr", "runtime", "transport"))
+    rig = _rig(scene)
+    channel = _channel(scene, "JOINT_STATE", "SUB", "joints", rig)
+    assert channel.record_source_time
+    _channel(scene, "CLOCK", "SUB", "clock", None)
+    codec = cdr.JointPositions(joint.name for joint in kinema.joints(rig))
+    scene.frame_start = 1
+    scene.frame_end = 5
+    router, scene.kinema_link.endpoint = _router()
+    clock_writer = transport.publisher(router, "clock")
+    joints_writer = transport.publisher(router, "joints")
+    try:
+        runtime.start(scene)
+        link = runtime.active
+        clock_stream, joint_stream = link.incoming
+        _wait(lambda: clock_writer.matching_status.matching)
+        _wait(lambda: joints_writer.matching_status.matching)
+        link.start_recording()
+        _receive(link, clock_writer, clock_stream, cdr.encode("CLOCK", cdr.NSEC // 2))
+        assert scene.frame_current == 13
+        stamp = round(11 * cdr.NSEC / 24)
+        _receive(link, joints_writer, joint_stream, codec.encode(stamp, (0.25, 0.75)))
+        assert link.record_frame == scene.frame_end == 12
+        assert scene.frame_current == 13
+        _receive(link, joints_writer, joint_stream, codec.encode(0, (0.5, 0.875)))
+        assert link.record_frame == scene.frame_end == 13
+        path = rig.pose.bones["turn"].path_from_id("rotation_euler")
+        curve = _curve(rig, path, 1)
+        assert [tuple(point.co) for point in curve.keyframe_points] == [(12, 0.25), (13, 0.5)]
+        curve.lock = True
+        _receive(link, joints_writer, joint_stream, codec.encode(cdr.NSEC, (0.75, 0.95)))
+        assert "failed to insert keyframe" in joint_stream.error
+        assert link.record_frame == scene.frame_end == 13
+    finally:
+        runtime.stop()
+        router.close()
+
+
+def test_tf_parent_scale_does_not_change_rigid_displacement(scene):
+    import bpy
+
+    bindings, cdr = load("bindings"), load("cdr")
+    root = bpy.data.objects.new("Scaled root", None)
+    target = bpy.data.objects.new("Target", None)
+    for obj in (root, target):
+        scene.collection.objects.link(obj)
+    root.location.x = 1
+    root.rotation_euler.z = 1.57079632679
+    root.scale = (2, 2, 2)
+    target.location = (1, 2, 0)
+    channel = _channel(scene, "TF", "PUB", "tf")
+    channel.parent = root
+    channel.targets.add().object = target
+    graph = bpy.context.evaluated_depsgraph_get()
+    sample, = cdr.decode("TF", bindings.bind(scene, channel).read(graph))
+    assert sample.translation == pytest.approx((2, 0, 0), abs=1e-6)
+    assert sample.rotation == pytest.approx((0, 0, -(0.5 ** 0.5), 0.5 ** 0.5))
 
 
 def test_disables_session_on_load_and_undo(addon):

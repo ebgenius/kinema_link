@@ -2,11 +2,13 @@
 
 import time
 from dataclasses import dataclass
+from functools import partial
 
 import bpy
 from bpy.app.handlers import persistent
 
 from . import bindings, transport
+from .properties import is_subscriber
 
 
 @dataclass
@@ -49,8 +51,9 @@ class Link:
                 raise ValueError(f"{channel.name}: {error}") from error
             stream = Stream(channel.name, key, channel.message, binding, 1 / channel.rate)
             self.streams.append(stream)
-            (self.incoming if channel.direction == "SUB" else self.outgoing).append(stream)
-            if channel.direction == "SUB" and channel.message == "CLOCK":
+            incoming = is_subscriber(channel)
+            (self.incoming if incoming else self.outgoing).append(stream)
+            if incoming and channel.message == "CLOCK":
                 if self.clock is not None:
                     raise ValueError("Only one incoming clock can drive a scene")
                 self.clock = stream
@@ -98,7 +101,7 @@ class Link:
     def receive(self, now):
         from zenoh import SampleKind
 
-        frame = self._record_frame(now)
+        record_at = partial(self._record_frame, now) if self.recording is not None else None
         for stream in self.incoming:
             if now < stream.next_at:
                 continue
@@ -110,21 +113,19 @@ class Link:
                 if sample.kind != SampleKind.PUT:
                     continue
                 decoded = stream.binding.decode(sample.payload.to_bytes())
-                stream.binding.apply(decoded, frame if stream is not self.clock else None)
+                frame = stream.binding.apply(decoded, record_at)
                 stream.error = ""
-                if stream is self.clock:
-                    frame = self._record_frame(now)
-                elif frame is not None:
+                if frame is not None:
                     self.record_frame = frame
+                    if self.scene.kinema_link.extend_recording and frame > self.scene.frame_end:
+                        self.scene.frame_end = frame
             except (ValueError, RuntimeError, ReferenceError, TypeError, OverflowError) as error:
                 stream.error = str(error)
-        if self.record_frame is not None and self.scene.kinema_link.extend_recording:
-            self.scene.frame_end = max(self.scene.frame_end, self.record_frame)
 
-    def _record_frame(self, now):
-        if self.recording is None:
-            return None
+    def _record_frame(self, now, stamp=None):
         if self.clock:
+            if stamp:
+                return round(bindings.frame_at_time(self.scene, stamp))
             return round(self.scene.frame_current + self.scene.frame_subframe)
         start, frame = self.recording
         return frame + round((now - start) * bindings.fps(self.scene))

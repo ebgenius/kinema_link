@@ -158,9 +158,14 @@ def test_joint_positions_fast_and_reordered():
     codec = cdr.JointPositions(NAMES)
     wire = codec.encode(STAMP, POSITION)
     assert wire == cdr.encode("JOINT_STATE", cdr.JointState(cdr.Header(STAMP), NAMES, POSITION))
+    stamp, values = codec.decode_stamped(wire)
+    assert stamp == STAMP
+    assert tuple(values) == POSITION
     assert tuple(codec.decode(wire)) == POSITION
     reference = JointState(ROS_HEADER, [*NAMES[::-1], "extra"], [*POSITION[::-1], 0.0], [], [])
-    assert tuple(codec.decode(reference.serialize(endianness=Endianness.Big))) == POSITION
+    stamp, values = codec.decode_stamped(reference.serialize(endianness=Endianness.Big))
+    assert stamp == STAMP
+    assert tuple(values) == POSITION
     missing = cdr.encode("JOINT_STATE", cdr.JointState(HEADER, ("a",), (1.0,)))
     with pytest.raises(cdr.WireError, match="missing joint"):
         codec.decode(missing)

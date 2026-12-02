@@ -23,6 +23,15 @@ MESSAGES = [
 ]
 
 
+def is_subscriber(channel):
+    return channel.message != "TRAJECTORY" and channel.direction == "SUB"
+
+
+def _publish_trajectory(channel, _context):
+    if channel.message == "TRAJECTORY" and channel.direction != "PUB":
+        channel.direction = "PUB"
+
+
 class KinemaLinkTransformTarget(PropertyGroup):
     object: PointerProperty(type=Object)
     child_frame: StringProperty(name="Child Frame")
@@ -34,7 +43,12 @@ class KinemaLinkChannel(PropertyGroup):
         name="Direction",
         items=[("PUB", "Publish", "Read Blender"), ("SUB", "Subscribe", "Drive Blender")],
     )
-    message: EnumProperty(name="Message", items=MESSAGES)
+    message: EnumProperty(name="Message", items=MESSAGES, update=_publish_trajectory)
+    record_source_time: BoolProperty(
+        name="Record Source Time",
+        description="Use a nonzero scene-time header while following an incoming clock",
+        default=True,
+    )
     key: StringProperty(name="Zenoh Key", description="Concrete Zenoh key without a leading slash")
     rate: FloatProperty(name="Max Rate (Hz)", default=60, min=1, max=1000)
     object: PointerProperty(name="Object", type=Object)

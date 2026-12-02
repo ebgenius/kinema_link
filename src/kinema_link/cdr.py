@@ -258,21 +258,24 @@ class JointPositions:
         ))
 
     def decode(self, payload):
+        return self.decode_stamped(payload)[1]
+
+    def decode_stamped(self, payload):
         if (
             len(payload) == self.end + len(self.suffix)
             and payload[:2] == LE[:2]
             and payload[12:len(self.prefix)] == self.prefix[12:]
             and payload[self.end:] == self.suffix
         ):
-            _nanoseconds(*struct.unpack_from("<iI", payload, 4))
-            return np.frombuffer(
+            stamp = _nanoseconds(*struct.unpack_from("<iI", payload, 4))
+            return stamp, np.frombuffer(
                 payload, dtype="<f8", count=len(self.names), offset=len(self.prefix)
             )
         return self._decode_general(payload)
 
     def _decode_general(self, payload):
         reader = Reader(payload)
-        reader.header()
+        stamp = reader.header().stamp
         names = reader.strings()
         positions = reader.vector()
         reader.vector()  # velocity
@@ -281,9 +284,9 @@ class JointPositions:
         if len(names) != len(positions) or len(set(names)) != len(names):
             raise WireError("JointState requires one position per unique name")
         if names == self.names:
-            return positions
+            return stamp, positions
         indices = {name: index for index, name in enumerate(names)}
         try:
-            return positions[[indices[name] for name in self.names]]
+            return stamp, positions[[indices[name] for name in self.names]]
         except KeyError as error:
             raise WireError(f"JointState is missing joint {error.args[0]}") from error
