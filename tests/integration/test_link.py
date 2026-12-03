@@ -100,6 +100,8 @@ def test_rig_round_trip_and_recording(scene, tmp_path, kinema, monkeypatch):
 
     cdr, runtime, transport = (load(name) for name in ("cdr", "runtime", "transport"))
     rig = _rig(scene)
+    scene.frame_start = 1
+    scene.frame_set(1)
     calls = []
     read = kinema.joint_values
     write = kinema.set_joint_values
@@ -140,7 +142,15 @@ def test_rig_round_trip_and_recording(scene, tmp_path, kinema, monkeypatch):
         _wait(received)
         assert tuple(read(rig)) == values
         assert {"read", "write"} <= set(calls)
-        recorded_frame = runtime.active.record_frame
+        link = runtime.active
+        values = (0.5, 0.875)
+        _receive(link, writer, link.incoming[0], codec.encode(0, values), now=link.recording[0] + 1)
+        bpy.context.view_layer.update()
+        assert tuple(read(rig)) == values
+        assert scene.frame_current == 1
+        graph = bpy.context.evaluated_depsgraph_get()
+        assert tuple(read(rig.evaluated_get(graph))) == values
+        recorded_frame = link.record_frame
         assert recorded_frame is not None
 
         def published():
@@ -215,7 +225,11 @@ def test_pose_signal_clock(scene):
 
 
 def test_trajectory(scene, kinema):
-    bindings, cdr = load("bindings"), load("cdr")
+    from zenoh import CongestionControl
+
+    bindings, cdr, runtime, transport = (
+        load(name) for name in ("bindings", "cdr", "runtime", "transport")
+    )
     rig = _rig(scene)
     scene.frame_start = 1
     scene.frame_set(13)
@@ -235,6 +249,30 @@ def test_trajectory(scene, kinema):
     assert trajectory.points[0].positions == (0.25, 0.75)
     assert trajectory.points[-1].time == round(5 * cdr.NSEC / 24)
     assert scene.frame_current == scene.frame_start + 12
+
+    _channel(scene, "JOINT_STATE", "PUB", "joints", rig)
+    router, scene.kinema_link.endpoint = _router()
+    subscriber = transport.subscribe(router, "traj")
+    try:
+        runtime.start(scene)
+        link = runtime.active
+        one_shot, streaming = link.outgoing
+        assert one_shot.endpoint.congestion_control == CongestionControl.BLOCK
+        assert streaming.endpoint.congestion_control == CongestionControl.DROP
+        _wait(lambda: one_shot.endpoint.matching_status.matching)
+        link.send_trajectory(0)
+
+        def received():
+            sample = subscriber.try_recv()
+            if sample is None:
+                return False
+            assert cdr.decode("TRAJECTORY", sample.payload.to_bytes()) == trajectory
+            return True
+
+        _wait(received)
+    finally:
+        runtime.stop()
+        router.close()
 
 
 def _receive(link, writer, stream, payload, now=None):
@@ -288,6 +326,11 @@ def test_failed_signal_key_and_stopped_recording_leave_end_frame_alone(scene):
         _receive(link, writer, stream, cdr.encode("FLOAT64", 3.0), now=stream.next_at)
         assert not stream.error
         assert link.record_frame == scene.frame_end == 100
+        bpy.context.view_layer.update()
+        assert target["signal"] == 3.0
+        graph = bpy.context.evaluated_depsgraph_get()
+        assert target.evaluated_get(graph)["signal"] == 3.0
+        assert scene.frame_current == 1
         assert bpy.ops.kinema_link.record() == {"FINISHED"}
         scene.frame_end = 20
         _receive(link, writer, stream, cdr.encode("FLOAT64", 4.0))
@@ -328,10 +371,55 @@ def test_scene_stamped_joint_keys_follow_the_sample(scene, kinema):
         path = rig.pose.bones["turn"].path_from_id("rotation_euler")
         curve = _curve(rig, path, 1)
         assert [tuple(point.co) for point in curve.keyframe_points] == [(12, 0.25), (13, 0.5)]
+        wall_stamp = 1_800_000_000 * cdr.NSEC
+        _receive(link, joints_writer, joint_stream, codec.encode(wall_stamp, (0.75, 0.95)))
+        assert "Turn off Record Source Time" in joint_stream.error
+        assert scene.frame_end == link.record_frame == 13
+        assert tuple(kinema.joint_values(rig)) == (0.5, 0.875)
+
         curve.lock = True
         _receive(link, joints_writer, joint_stream, codec.encode(cdr.NSEC, (0.75, 0.95)))
         assert "failed to insert keyframe" in joint_stream.error
         assert link.record_frame == scene.frame_end == 13
+    finally:
+        runtime.stop()
+        router.close()
+
+
+def test_receive_error_only_affects_one_stream(scene, monkeypatch):
+    import bpy
+    cdr, runtime, transport = (load(name) for name in ("cdr", "runtime", "transport"))
+    target = bpy.data.objects.new("Signal target", None)
+    scene.collection.objects.link(target)
+    _channel(scene, "FLOAT64", "SUB", "bad", target).property_name = "bad"
+    _channel(scene, "FLOAT64", "SUB", "good", target).property_name = "good"
+    router, scene.kinema_link.endpoint = _router()
+
+    def missing_joint(_value, _record_at):
+        raise KeyError("renamed joint")
+
+    bad_writer = transport.publisher(router, "bad")
+    good_writer = transport.publisher(router, "good")
+
+    try:
+        runtime.start(scene)
+        link = runtime.active
+        bad, good = link.incoming
+        monkeypatch.setattr(bad.binding, "apply", missing_joint)
+        _wait(lambda: bad_writer.matching_status.matching)
+        _wait(lambda: good_writer.matching_status.matching)
+        link.start_recording()
+        for writer in (bad_writer, good_writer):
+            writer.put(cdr.encode("FLOAT64", 3.0))
+
+        def both_processed():
+            assert runtime.poll() is not None
+            return bad.error and target.get("good") == 3.0
+
+        _wait(both_processed)
+        assert runtime.active is link and link.recording is not None
+        assert "renamed joint" in bad.error
+        assert not good.error
     finally:
         runtime.stop()
         router.close()

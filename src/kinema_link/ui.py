@@ -160,11 +160,14 @@ class KINEMA_LINK_OT_trajectory(Operator):
 
 class KINEMA_LINK_UL_channels(UIList):
     def draw_item(
-        self, _context, layout, _data, item, _icon, _active_data, _active_propname, index
+        self, context, layout, _data, item, _icon, _active_data, _active_propname, index
     ):
         link = runtime.active
         icon = "IMPORT" if is_subscriber(item) else "EXPORT"
-        if link is not None and index < len(link.streams) and link.streams[index].error:
+        if (
+            link is not None and link.scene == context.scene
+            and index < len(link.streams) and link.streams[index].error
+        ):
             icon = "ERROR"
         layout.label(text=item.name, icon=icon)
         layout.label(text=item.key)

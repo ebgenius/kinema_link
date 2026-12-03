@@ -28,9 +28,10 @@ def subscribe(session, key):
     return session.declare_subscriber(key, RingChannel(1))
 
 
-def publisher(session, key):
+def publisher(session, key, *, block=False):
     from zenoh import CongestionControl, Encoding
 
+    congestion = CongestionControl.BLOCK if block else CongestionControl.DROP
     return session.declare_publisher(
-        key, encoding=Encoding.APPLICATION_CDR, congestion_control=CongestionControl.DROP
+        key, encoding=Encoding.APPLICATION_CDR, congestion_control=congestion
     )

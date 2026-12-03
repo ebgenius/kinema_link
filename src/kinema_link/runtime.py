@@ -10,6 +10,8 @@ from bpy.app.handlers import persistent
 from . import bindings, transport
 from .properties import is_subscriber
 
+FRAME_MAX = 1_048_574
+
 
 @dataclass
 class Stream:
@@ -74,7 +76,9 @@ class Link:
             for stream in self.incoming:
                 stream.endpoint = transport.subscribe(self.session, stream.key)
             for stream in self.outgoing:
-                stream.endpoint = transport.publisher(self.session, stream.key)
+                stream.endpoint = transport.publisher(
+                    self.session, stream.key, block=stream.kind == "TRAJECTORY"
+                )
         except Exception:
             self.session.close()
             raise
@@ -105,11 +109,11 @@ class Link:
         for stream in self.incoming:
             if now < stream.next_at:
                 continue
-            sample = stream.endpoint.try_recv()
-            if sample is None:
-                continue
-            stream.next_at = now + stream.period
             try:
+                sample = stream.endpoint.try_recv()
+                if sample is None:
+                    continue
+                stream.next_at = now + stream.period
                 if sample.kind != SampleKind.PUT:
                     continue
                 decoded = stream.binding.decode(sample.payload.to_bytes())
@@ -119,13 +123,19 @@ class Link:
                     self.record_frame = frame
                     if self.scene.kinema_link.extend_recording and frame > self.scene.frame_end:
                         self.scene.frame_end = frame
-            except (ValueError, RuntimeError, ReferenceError, TypeError, OverflowError) as error:
+            except Exception as error:
                 stream.error = str(error)
 
     def _record_frame(self, now, stamp=None):
         if self.clock:
             if stamp:
-                return round(bindings.frame_at_time(self.scene, stamp))
+                frame = round(bindings.frame_at_time(self.scene, stamp))
+                if not -FRAME_MAX <= frame <= FRAME_MAX:
+                    raise ValueError(
+                        "Header stamp is outside Blender's frame range. "
+                        "Turn off Record Source Time for wall-clock headers."
+                    )
+                return frame
             return round(self.scene.frame_current + self.scene.frame_subframe)
         start, frame = self.recording
         return frame + round((now - start) * bindings.fps(self.scene))
@@ -174,24 +184,21 @@ def poll():
     if link is None:
         return None
     try:
-        if not bpy.app.online_access or bpy.context.scene != link.scene:
+        context = bpy.context
+        windows = context.window_manager.windows
+        linked_windows = [window for window in windows if window.scene == link.scene]
+        if not bpy.app.online_access or (windows and not linked_windows):
             stop(from_timer=True)
             return None
-        now = time.monotonic()
         scene = link.scene
         interval = 1 / min(scene.kinema_link.poll_hz, bindings.fps(scene))
         if bpy.app.is_job_running("RENDER"):
             return interval
-        screen = bpy.context.screen
-        if screen is None:
-            # Timer callbacks can have no current window. Look up the playing scene
-            # before applying input so one slow animation frame yields one batch.
-            screen = next(
-                (window.screen for window in bpy.context.window_manager.windows
-                 if window.scene == scene and window.screen.is_animation_playing),
-                None,
-            )
-        if screen and screen.is_animation_playing and link.clock is None:
+        window = next((w for w in linked_windows if w == context.window), None)
+        if window is None and linked_windows:
+            window = linked_windows[0]
+        playing = any(w.screen and w.screen.is_animation_playing for w in linked_windows)
+        if playing and link.clock is None:
             playback_frame = (scene.frame_current, scene.frame_subframe)
             if playback_frame == link.playback_frame:
                 return interval
@@ -199,18 +206,29 @@ def poll():
         else:
             link.playback_frame = None
 
-        link.receiving = True
-        try:
-            link.receive(now)
-        finally:
-            link.receiving = False
-        if any(stream.pending and stream.binding.read is not None for stream in link.outgoing):
-            link.publish(bpy.context.evaluated_depsgraph_get())
+        if window is not None:
+            override = dict(window=window, area=None, region=None)
+        elif context.scene != scene:
+            override = dict(scene=scene, view_layer=scene.view_layers[0])
+        else:
+            override = {}
+        with context.temp_override(**override):
+            _poll_streams(link)
         return interval
     except Exception as error:
         stop(from_timer=True)
         status = str(error)
         return None
+
+
+def _poll_streams(link):
+    link.receiving = True
+    try:
+        link.receive(time.monotonic())
+    finally:
+        link.receiving = False
+    if any(stream.pending and stream.binding.read is not None for stream in link.outgoing):
+        link.publish(bpy.context.evaluated_depsgraph_get())
 
 
 @persistent
