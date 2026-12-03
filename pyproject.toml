@@ -1,7 +1,7 @@
 [project]
-name = "blender-extension-template"
+name = "kinema-link"
 version = "0.1.0"
-description = "A starting point for Blender extensions: a uv dev setup, bundled wheels, and every place an add-on can show up in Blender's UI."
+description = "Connect Blender animation and robotics applications over Zenoh."
 readme = "README.md"
 requires-python = "==3.13.*"   # must match Blender 5.2 LTS, which embeds CPython 3.13
 license = { text = "GPL-3.0-or-later" }
@@ -12,7 +12,7 @@ authors = [{ name = "Eugenio Bernardi" }]
 # lists them in blender_manifest.toml. Declaring them here gives the dev venv the same
 # versions, which is what the tests run against.
 dependencies = [
-    "tabulate",   # formats the NumPy-vs-mathutils report; the bundled-wheel example
+    "eclipse-zenoh==1.10.2",
 ]
 
 [dependency-groups]
@@ -23,6 +23,7 @@ dev = [
     # wheel for anything Blender already provides.
     "numpy==2.3.4",
     "pytest",
+    "pycdr2",
     "ruff",
     # tools/fetch_wheels.py runs `pip download`; uv venvs have no pip of their own.
     "pip",

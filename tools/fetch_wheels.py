@@ -20,7 +20,7 @@ Rules it follows, each learned the hard way:
    the extension never imports.
 3. **Never bundle what Blender ships.** NumPy, requests and a few others are in Blender's
    own Python. A second copy can shadow Blender's, and extensions.blender.org rejects it.
-4. **cp313 wheels, per platform.** A pure-Python wheel (``py3-none-any``) serves every
+4. **Wheels for Python 3.13, per platform.** A pure-Python wheel (``py3-none-any``) serves every
    platform. A compiled one needs a wheel per platform, a ``platforms`` list in the
    manifest, and a split build (``tools/dev.py build`` does that automatically).
 """
@@ -53,7 +53,7 @@ MANIFEST = ADDON_DIR / "blender_manifest.toml"
 
 #: Every bundled package, by PyPI name. Add a dependency here *and* to pyproject.toml.
 PACKAGES: tuple[str, ...] = (
-    "tabulate",
+    "eclipse-zenoh",
 )
 
 #: In Blender's own Python already. Never bundle these.
@@ -63,7 +63,7 @@ HOST_PROVIDED = (
 )
 
 PYTHON_VERSION = "3.13"
-ABI = "cp313"
+ABIS = ("cp313", "abi3")
 
 #: Blender platform -> pip --platform tags, most specific first. Linux manylinux tags match
 #: literally, so every glibc minor up to Blender's baseline (2.28) is named.
@@ -124,7 +124,8 @@ def download(platform: str, requirements: list[str]) -> None:
     command = [
         sys.executable, "-m", "pip", "download", "--quiet",
         "--only-binary=:all:", "--no-deps",
-        "--python-version", PYTHON_VERSION, "--implementation", "cp", "--abi", ABI,
+        "--python-version", PYTHON_VERSION, "--implementation", "cp",
+        *(arg for abi in ABIS for arg in ("--abi", abi)),
         "-d", str(WHEEL_DIR),
     ]
     for tag in PLATFORM_TAGS[platform]:
