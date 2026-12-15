@@ -38,24 +38,72 @@ ros2 topic echo /joint_states sensor_msgs/msg/JointState
 
 Start the bridge and typed ROS subscriber before playing the Blender animation. The subscriber gives the bridge the topic type when the Zenoh publisher is the only source. The Blender key is `joint_states` without a leading slash. Use the bridge namespace as a key prefix if configured. CDR1 is the interoperable payload format for this route. The [visual benchmark](tools/zenoh-benchmark/README.md) runs ROS 2 on native Zenoh and uses a small ROS relay to accept plain Zenoh messages from Link.
 
-### Kinema Catalog RViz
+## Drive a running Kinema Catalog viewer
 
-Use the same robot in Blender and in the [Kinema Catalog](https://github.com/ebgenius/kinema_catalog). The catalog viewer's companion script uses Blender as the only joint state source. It starts the bridge, robot state publisher, and RViz inside the catalog image.
-
-From a Bash shell, set `CATALOG` to the catalog checkout, `LINK` to this checkout, and `BRIDGE` to the unpacked Linux bridge executable. Use an exported URDF and its root link. This example uses the UR5e and an X11 display exposed through the local display socket.
+Use [Kinema Catalog](https://github.com/ebgenius/kinema_catalog) to open the robot
+as usual. If RViz or Gazebo is already running, skip this step. For example, from
+the catalog checkout in Linux or WSL, run **one** of these commands.
 
 ```sh
-docker run --rm -it \
-  -p 127.0.0.1:7447:7447 \
-  -e DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix:ro \
-  -v "$CATALOG:/catalog:ro" -v "$LINK:/link:ro" \
-  -v "$BRIDGE:/usr/local/bin/zenoh-bridge-ros2dds:ro" \
-  --entrypoint bash kinema-catalog:lyrical /catalog/docker/entrypoint.sh \
-  bash /link/tools/catalog_rviz.sh /catalog/out/ur5e.urdf world \
-  /usr/local/bin/zenoh-bridge-ros2dds
+./kinema_catalog.sh irb1200 -v rviz
+./kinema_catalog.sh irb1200 -v gz
 ```
 
-Use your catalog launcher's display options if your host uses a different display setup. If the URDF is absent, export it with the catalog launcher's `--viewer none --export` option. In Blender, connect the `joint_states` publish channel to `tcp/127.0.0.1:7447`, then play the animation.
+Wait for the robot to appear. From the **Kinema Link checkout** on a host with
+access to the same Docker daemon, attach the bridge. These commands also work
+in PowerShell with Docker Desktop.
+
+```sh
+uv run python tools/catalog_bridge.py --list
+uv run python tools/catalog_bridge.py --robot irb1200 --container NAME
+```
+
+Replace `NAME` with the container name or ID from `--list`. Use the same name
+for the probe below. With a single viewer, `uv run python tools/catalog_bridge.py`
+is enough. The bridge prints the selected container, catalog ID, viewer and joint
+names. Use one viewer per ROS domain. Containers on the same network can share
+ROS topics, so the bridge stops if it detects competing descriptions or joint publishers.
+
+1. In Blender, enable **Allow Online Access** and select the Kinema rig imported
+   from the same catalog entry. Models can share joint names, so check the ID.
+2. Add a **JointState → Publish** channel. Use the default key `joint_states`
+   and endpoint `tcp/127.0.0.1:7447`. The bridge listens locally. If that port is
+   busy, use `--port 7448` and update Blender's endpoint. Use `--key` for a custom key.
+3. Connect and move a joint or play the timeline. The first matching pose pauses
+   the catalog's slider GUI. Gazebo needs the catalog's joint controllers
+   (Jazzy or newer). Press **Play** for models that start paused.
+4. Disconnect the last Zenoh client or press **Ctrl+C** in the bridge terminal.
+   The sliders resume at their previous values and the viewer stays open.
+
+The host decodes Link's Zenoh JointState and sends positions through `docker exec`
+to a temporary ROS publisher inside the running viewer. The publisher checks the
+actuated joint set against the viewer's `/tmp/kinema/robot.urdf`, expands mimic
+joints, and stamps `/joint_states` with the same system clock as the catalog's
+robot state publisher. This preserves the catalog's RViz GLB corrections, Gazebo
+model and controller relay, and existing ROS middleware.
+No image rebuild, exported URDF, extra Docker port or separate router is required.
+
+### Repeatable Blender sweep
+
+With the bridge attached, launch a fresh Blender with both extensions enabled.
+Use the same catalog path and ID as the viewer. This PowerShell example uses
+`$Blender` for the executable path.
+
+```powershell
+& $Blender --online-mode --python tools/zenoh-benchmark/blender.py -- --catalog "$HOME/workspaces/kinema_catalog" --robot irb1200 --endpoint tcp/127.0.0.1:7447 --key joint_states
+```
+
+In another terminal, run the probe against the same container during the sweep.
+
+```sh
+uv run python tools/catalog_bridge.py --probe --robot irb1200 --container NAME
+```
+
+The probe checks for changing joint states and matching moving TF frames. Check
+Gazebo itself for simulated motion. The probe can pass while physics is paused.
+
+The separate [browser benchmark](tools/zenoh-benchmark/README.md) runs its own
+RViz viewer on native ROS Zenoh for testing without a desktop display.
 
 
 ## Build and test
