@@ -16,7 +16,7 @@ You need two Blender extensions and a local checkout of the catalog. Keep the Li
 
 ## Get compatible builds
 
-**Kinema Link requires Kinema public API major version 1 for rig channels.** The [Kinema v0.6.0 tag](https://github.com/ebgenius/kinema/tree/v0.6.0/src/kinema) predates the public API. The [official source at 4fd2b78](https://github.com/ebgenius/kinema/blob/4fd2b78d1b1229098831a3e8bbf8b97d864bfc61/src/kinema/api.py) includes it. If you have the tagged release, build Kinema from the official main branch below. The version label alone may look the same.
+**Kinema Link requires Kinema public API major version 1 for rig channels.** The [Kinema v0.6.0 tag](https://github.com/ebgenius/kinema/tree/v0.6.0/src/kinema) predates the public API. The [official source at 4fd2b78](https://github.com/ebgenius/kinema/blob/4fd2b78d1b1229098831a3e8bbf8b97d864bfc61/src/kinema/api.py) includes it. The version labels can look the same. If you have the tagged release, [update your checkout before building](#build-kinema).
 
 If you already have both compatible extension ZIPs, skip the two builds. Clone only the repositories you still need, starting from a common parent directory. On Windows, use PowerShell in a folder that Blender and WSL can both access, such as `$HOME\workspaces`.
 
@@ -35,7 +35,22 @@ $env:KINEMA_BLENDER = $env:BLENDER
 
 ### Build Kinema
 
-Run these commands from the common parent directory. Kinema's [build instructions](https://github.com/ebgenius/kinema#building) explain the bundled solver and wheel downloads.
+**Reusing a Kinema checkout at `v0.6.0` or another older revision?** Commit or stash any local changes first. From the common parent directory, fetch and check out the current commit from Kinema's official `main` branch. Skip this step for a fresh clone of `main`.
+
+```sh
+git -C kinema fetch https://github.com/ebgenius/kinema.git refs/heads/main
+git -C kinema switch --detach FETCH_HEAD
+```
+
+This leaves Git in detached HEAD mode for the build and keeps your local branches unchanged. Stop if either command fails.
+
+Before building, run this check from the common parent directory. The first number in `VERSION` must be `1`, as in `VERSION = (1, 0)`. If there is no output or the major version differs, check your Kinema revision before continuing.
+
+```sh
+git -C kinema grep "^VERSION =" -- src/kinema/api.py
+```
+
+Build from the same parent directory. Kinema's [build instructions](https://github.com/ebgenius/kinema#building) explain the bundled solver and wheel downloads.
 
 ```sh
 cd kinema
