@@ -1,6 +1,8 @@
 # Blender to RViz over Zenoh
 
-The benchmark runs the latest stable ROS 2 release, Lyrical, from
+This Compose stack starts its own RViz viewer. To attach to an existing Kinema Catalog RViz or Gazebo window, use the [catalog bridge](../../doc/README.md).
+
+The benchmark runs ROS 2 Lyrical from
 `osrf/ros:lyrical-desktop-full`. Blender publishes a plain Zenoh key containing
 ROS JointState CDR. A Python relay decodes it with ROS 2 and publishes
 `/joint_states` through `rmw_zenoh_cpp`. The ROS robot state publisher and RViz
@@ -8,9 +10,10 @@ also use `rmw_zenoh_cpp`. There is no DDS bridge in this stack. The relay handle
 the boundary between plain Zenoh and ROS 2's native Zenoh discovery and wire
 protocol.
 
-The default robot is the UR5e. The container uses Kinema Catalog's own entrypoint
-to read its `catalog.json`, resolve the xacro and meshes, and build the RViz
-description. The Blender script passes the same catalog entry and xacro arguments
+The default robot is the UR5e. The container uses Kinema Catalog's entrypoint
+to read `catalog.json` and resolve the xacro and meshes. The benchmark loads the
+flattened URDF directly. For the catalog's GLB orientation corrections on Lyrical,
+use its desktop viewer. The Blender script passes the same catalog entry and xacro arguments
 to Kinema's import operator. The relay checks every incoming joint name against
 the actuated joints in the container's generated URDF. No joint-state GUI
 publishes a competing pose.
@@ -30,8 +33,7 @@ docker compose -f $compose logs --tail 20 viewer
 Open [RViz in your browser](http://127.0.0.1:16080/vnc.html?autoconnect=1&resize=scale).
 The browser displays the actual RViz window running in the container.
 
-Install and enable Kinema with public API version 1 and Kinema Link from this
-branch in Blender 5.2 or newer. Set `$Blender` to your Blender executable.
+[Install and enable Kinema and Kinema Link](../../doc/installation.md) in Blender 5.2 or newer. Set `$Blender` to your Blender executable.
 Start a fresh Blender session with the benchmark driver.
 
 ```powershell
