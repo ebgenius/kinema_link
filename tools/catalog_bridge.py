@@ -67,6 +67,7 @@ def stream(process, session, key):
     # coalesce a disconnect with the next client's first pose.
     changed = threading.Condition()
     clients = set()
+    pose_clients = set()
     latest = None
     release = False
 
@@ -77,15 +78,20 @@ def stream(process, session, key):
                 clients.add(event.transport.zid)
             else:
                 clients.discard(event.transport.zid)
-                if not clients:
+                # A replacement's open event can precede the old client's close.
+                # A connection opened since the last pose cannot keep it alive.
+                pose_clients.discard(event.transport.zid)
+                if not pose_clients:
                     latest = None
                     release = True
                     changed.notify()
 
     def update(sample):
         nonlocal latest
-        if sample.kind == zenoh.SampleKind.PUT:
-            with changed:
+        with changed:
+            # Delivery can trail the last transport's disconnect notification.
+            if clients and sample.kind == zenoh.SampleKind.PUT:
+                pose_clients.update(clients)
                 latest = sample
                 changed.notify()
 
