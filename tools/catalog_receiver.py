@@ -7,6 +7,7 @@ import signal
 import sys
 import time
 import xml.etree.ElementTree as ET
+from contextlib import suppress
 from pathlib import Path
 
 
@@ -72,13 +73,55 @@ def slider_pid():
     return matches[0]
 
 
-def check_graph(node, *, attached):
-    # Docker's default network lets separate catalog containers discover each
-    # other. A container ID alone cannot isolate ROS topics in a shared domain.
-    allowed = 2 if attached else 1  # slider GUI and, once attached, this relay
-    descriptions = node.count_publishers("/robot_description")
-    if descriptions > 1 or node.count_publishers("/joint_states") > allowed:
+def resume_slider(pid):
+    # Lyrical's ros2 run forwards SIGTERM during catalog cleanup. The GUI's
+    # rclpy handler stops its ROS thread but leaves the Qt event loop running.
+    # Only finish an already requested shutdown. On ordinary detach just resume.
+    with suppress(ProcessLookupError, FileNotFoundError):
+        try:
+            status = Path(f"/proc/{pid}/status").read_text()
+            for line in status.splitlines():
+                if line.startswith(("SigPnd:", "ShdPnd:")):
+                    pending = int(line.split()[1], 16)
+                    if pending & (1 << (signal.SIGTERM - 1)):
+                        os.kill(pid, signal.SIGINT)
+                        break
+        finally:
+            os.kill(pid, signal.SIGCONT)
+
+
+def publishers(node, topic):
+    return {
+        bytes(endpoint.endpoint_gid): endpoint.node_name
+        for endpoint in node.get_publishers_info_by_topic(topic)
+    }
+
+
+def discover(node):
+    """Pin endpoints before pausing the GUI, which can disappear from DDS discovery."""
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        descriptions = publishers(node, "/robot_description")
+        joints = publishers(node, "/joint_states")
+        if len(descriptions) > 1 or len(joints) > 2:
+            raise SystemExit("Competing ROS publishers. Isolate the catalog viewer's ROS domain.")
+        if (
+            "robot_state_publisher" in descriptions.values()
+            and set(joints.values()) == {"joint_state_publisher", node.get_name()}
+        ):
+            return next(iter(descriptions)), set(joints)
+        time.sleep(0.1)
+    raise SystemExit("Could not identify the catalog publishers. Check the viewer's ROS domain.")
+
+
+def viewer_active(node, description, allowed):
+    descriptions = publishers(node, "/robot_description")
+    if description not in descriptions:
+        # The launcher waits for the paused GUI during shutdown. Let finally resume it.
+        return False
+    if len(descriptions) > 1 or publishers(node, "/joint_states").keys() - allowed:
         raise SystemExit("Competing ROS publishers. Isolate the catalog viewer's ROS domain.")
+    return True
 
 
 def inputs():
@@ -103,17 +146,20 @@ def inputs():
 
 
 def receive(node, publisher, message, pid, joints):
+    graph = discover(node)
+    print(f"Ready for {len(joints[0])} actuated joints: {sorted(joints[0])}")
     held = None
     warn = check = 0
     try:
         for positions in inputs():
             now = time.monotonic()
             if now >= check:
-                check_graph(node, attached=True)
+                if not viewer_active(node, *graph):
+                    return
                 check = now + 0.5
             if positions == {}:
                 if held is not None:
-                    os.kill(pid, signal.SIGCONT)
+                    resume_slider(pid)
                     held = None
                     print("Catalog sliders restored")
                 continue
@@ -137,7 +183,7 @@ def receive(node, publisher, message, pid, joints):
                 publisher.publish(message)
     finally:
         if held is not None:
-            os.kill(pid, signal.SIGCONT)
+            resume_slider(pid)
             print("Catalog sliders restored")
 
 
@@ -157,19 +203,16 @@ def main():
         except BlockingIOError:
             raise SystemExit("A bridge is already attached to this viewer") from None
         pid = slider_pid()
-        with rclpy.init():
+        rclpy.init()
+        try:
             node = rclpy.create_node("kinema_link_catalog")
             try:
-                # Give discovery time to find competitors before taking control.
-                time.sleep(1)
-                check_graph(node, attached=False)
-                if not node.count_publishers("/robot_description"):
-                    raise SystemExit("No live robot description. Wait for the viewer and retry.")
                 publisher = node.create_publisher(JointState, "/joint_states", 10)
-                print(f"Ready for {len(joints[0])} actuated joints: {sorted(joints[0])}")
                 receive(node, publisher, JointState(), pid, joints)
             finally:
                 node.destroy_node()
+        finally:
+            rclpy.try_shutdown()
 
 
 if __name__ == "__main__":

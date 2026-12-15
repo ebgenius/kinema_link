@@ -13,7 +13,8 @@ def stamp(header):
 
 
 def main():
-    with rclpy.init():
+    rclpy.init()
+    try:
         node = Node("kinema_link_benchmark_probe")
         states = {}
         transforms = {}
@@ -64,6 +65,8 @@ def main():
             )
         finally:
             node.destroy_node()
+    finally:
+        rclpy.try_shutdown()
 
 
 if __name__ == "__main__":

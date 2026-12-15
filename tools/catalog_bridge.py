@@ -1,14 +1,15 @@
 """Attach Kinema Link to an existing Kinema Catalog RViz or Gazebo viewer."""
 
 import argparse
+import errno
 import json
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 import zenoh
-from zenoh.handlers import RingChannel
 
 TOOLS = Path(__file__).resolve().parent
 # Load Link's bounded CDR reader without importing the Blender package.
@@ -62,29 +63,67 @@ def pose(payload):
 
 
 def stream(process, session, key):
-    # A blank line keeps the receiver alive even when Blender holds a static pose.
-    # An empty object gives control back when the last Zenoh client disconnects.
-    subscriber = session.declare_subscriber(key, RingChannel(1))
-    heartbeat = warn = 0
-    while process.poll() is None:
-        now = time.monotonic()
-        sample = subscriber.try_recv()
-        if now >= heartbeat:
-            process.stdin.write(b"\n" if session.info.transports() else b"{}\n")
-            process.stdin.flush()
-            heartbeat = now + 0.5
-        if sample is None or sample.kind != zenoh.SampleKind.PUT:
-            time.sleep(0.004)
-            continue
-        try:
-            line = pose(sample.payload.to_bytes())
-        except ValueError as error:
-            if now >= warn:
-                print(f"Ignoring invalid JointState: {error}", file=sys.stderr)
-                warn = now + 2
-            continue
-        process.stdin.write(line)
-        process.stdin.flush()
+    # This runs in the standalone host tool. Keep the latest pose, but never
+    # coalesce a disconnect with the next client's first pose.
+    changed = threading.Condition()
+    clients = set()
+    latest = None
+    release = False
+
+    def transport(event):
+        nonlocal latest, release
+        with changed:
+            if event.kind == zenoh.SampleKind.PUT:
+                clients.add(event.transport.zid)
+            else:
+                clients.discard(event.transport.zid)
+                if not clients:
+                    latest = None
+                    release = True
+                    changed.notify()
+
+    def update(sample):
+        nonlocal latest
+        if sample.kind == zenoh.SampleKind.PUT:
+            with changed:
+                latest = sample
+                changed.notify()
+
+    warn = 0
+    with (
+        session.info.declare_transport_events_listener(transport, history=True),
+        session.declare_subscriber(key, update),
+    ):
+        while process.poll() is None:
+            with changed:
+                if not release and latest is None:
+                    changed.wait(timeout=0.5)
+                reset, sample = release, latest
+                release, latest = False, None
+
+            # A blank line keeps the receiver alive for static poses. An empty
+            # object gives control back before forwarding a replacement pose.
+            line = b"{}\n" if reset else b""
+            if sample is not None:
+                try:
+                    line += pose(sample.payload.to_bytes())
+                except ValueError as error:
+                    if time.monotonic() >= warn:
+                        print(f"Ignoring invalid JointState: {error}", file=sys.stderr)
+                        warn = time.monotonic() + 2
+            # Docker can exit during the wait. Windows reports a closed pipe as
+            # EINVAL. Use unbuffered writes so close() never retries a failed flush.
+            data = memoryview(line or b"\n")
+            while data:
+                try:
+                    written = process.stdin.write(data)
+                except OSError as error:
+                    if isinstance(error, BrokenPipeError) or (
+                        sys.platform == "win32" and error.errno == errno.EINVAL
+                    ):
+                        return
+                    raise
+                data = data[written:]
 
 
 def main():
@@ -122,10 +161,10 @@ def main():
     receiver = (TOOLS / "catalog_receiver.py").read_text(encoding="utf-8")
     with zenoh.open(config) as session:
         print(f"Listening on {endpoint}, key {args.key}. Ctrl+C to detach.", flush=True)
-        with subprocess.Popen([*command, receiver], stdin=subprocess.PIPE) as process:
+        with subprocess.Popen([*command, receiver], stdin=subprocess.PIPE, bufsize=0) as process:
             try:
                 stream(process, session, args.key)
-            except (KeyboardInterrupt, BrokenPipeError):
+            except KeyboardInterrupt:
                 pass
         return process.returncode
 

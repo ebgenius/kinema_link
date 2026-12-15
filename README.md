@@ -55,14 +55,14 @@ in PowerShell with Docker Desktop.
 
 ```sh
 uv run python tools/catalog_bridge.py --list
-uv run python tools/catalog_bridge.py --robot irb1200
+uv run python tools/catalog_bridge.py --robot irb1200 --container NAME
 ```
 
-With a single viewer, `uv run python tools/catalog_bridge.py` is enough.
-The bridge prints the selected container, catalog ID, viewer and joint names.
-If several viewers match, select one with `--container NAME`. Use one viewer per
-ROS domain. Docker containers on the same network can share ROS topics, so the
-bridge stops if it detects competing descriptions or joint publishers.
+Replace `NAME` with the container name or ID from `--list`. Use the same name
+for the probe below. With a single viewer, `uv run python tools/catalog_bridge.py`
+is enough. The bridge prints the selected container, catalog ID, viewer and joint
+names. Use one viewer per ROS domain. Containers on the same network can share
+ROS topics, so the bridge stops if it detects competing descriptions or joint publishers.
 
 1. In Blender, enable **Allow Online Access** and select the Kinema rig imported
    from the same catalog entry. Models can share joint names, so check the ID.
@@ -78,8 +78,9 @@ bridge stops if it detects competing descriptions or joint publishers.
 The host decodes Link's Zenoh JointState and sends positions through `docker exec`
 to a temporary ROS publisher inside the running viewer. The publisher checks the
 actuated joint set against the viewer's `/tmp/kinema/robot.urdf`, expands mimic
-joints, and uses the viewer clock for `/joint_states`. This preserves the catalog's
-RViz GLB corrections, Gazebo model and controller relay, and existing ROS middleware.
+joints, and stamps `/joint_states` with the same system clock as the catalog's
+robot state publisher. This preserves the catalog's RViz GLB corrections, Gazebo
+model and controller relay, and existing ROS middleware.
 No image rebuild, exported URDF, extra Docker port or separate router is required.
 
 ### Repeatable Blender sweep
@@ -92,10 +93,14 @@ Use the same catalog path and ID as the viewer. This PowerShell example uses
 & $Blender --online-mode --python tools/zenoh-benchmark/blender.py -- --catalog "$HOME/workspaces/kinema_catalog" --robot irb1200 --endpoint tcp/127.0.0.1:7447 --key joint_states
 ```
 
-Run `uv run python tools/catalog_bridge.py --probe --robot irb1200` in another
-terminal during the sweep. The probe checks for changing joint states and
-matching moving TF frames. Check Gazebo itself for simulated motion. The probe
-can pass while physics is paused.
+In another terminal, run the probe against the same container during the sweep.
+
+```sh
+uv run python tools/catalog_bridge.py --probe --robot irb1200 --container NAME
+```
+
+The probe checks for changing joint states and matching moving TF frames. Check
+Gazebo itself for simulated motion. The probe can pass while physics is paused.
 
 The separate [browser benchmark](tools/zenoh-benchmark/README.md) runs its own
 RViz viewer on native ROS Zenoh for testing without a desktop display.
