@@ -157,7 +157,7 @@ def cmd_debug(args) -> int:
     print(f"Attach a DAP client (debugpy) to 127.0.0.1:{args.port}, with this path mapping:")
     print(f"    localRoot  {addon_dir()}")
     print(f"    remoteRoot {linked_dir(blender)}")
-    print("Editor snippets are in the README, under Debugging.", flush=True)
+    print("Use this mapping in your debugger.", flush=True)
     env = launch_env()
     env["TEMPLATE_DEBUG_PORT"] = str(args.port)
     env["TEMPLATE_DEBUG_WAIT"] = "1" if args.wait else "0"
@@ -168,7 +168,8 @@ def cmd_debug(args) -> int:
 
 
 def cmd_test(args) -> int:
-    command = [str(find_blender()), "--background", "--factory-startup",
+    command = [str(find_blender()), "--background", "--factory-startup", "--online-mode",
+               "--python-exit-code", "1",
                "--python", str(BOOTSTRAP),
                "--python", str(REPO_ROOT / "tests" / "run_in_blender.py")]
     if args.pytest_args:

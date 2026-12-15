@@ -1,0 +1,48 @@
+name: kinema-link-zenoh-benchmark
+services:
+  router:
+    image: kinema-link-benchmark:lyrical
+    build:
+      context: .
+      args:
+        ROS_IMAGE: ${ROS_IMAGE:-osrf/ros:lyrical-desktop-full}
+    command: ["ros2", "run", "rmw_zenoh_cpp", "rmw_zenohd"]
+    ports:
+      - "127.0.0.1:${ZENOH_PORT:-17447}:7447"
+    healthcheck:
+      test: ["CMD", "bash", "-c", ": > /dev/tcp/127.0.0.1/7447"]
+      interval: 2s
+      timeout: 1s
+      retries: 20
+
+  viewer:
+    image: kinema-link-benchmark:lyrical
+    pull_policy: never
+    init: true
+    command: ["bash", "/catalog/docker/entrypoint.sh", "bash", "/benchmark/viewer.sh"]
+    depends_on:
+      router:
+        condition: service_healthy
+    environment:
+      KINEMA_ROBOT: ${KINEMA_ROBOT:-ur5e}
+      KINEMA_ZENOH_KEY: ${KINEMA_ZENOH_KEY:-kinema_link/benchmark/joint_states}
+      RMW_IMPLEMENTATION: rmw_zenoh_cpp
+      ROS_DOMAIN_ID: "91"
+      ZENOH_CONFIG_OVERRIDE: 'connect/endpoints=["tcp/router:7447"]'
+      DISPLAY: ":99"
+      QT_QPA_PLATFORM: xcb
+      QT_X11_NO_MITSHM: "1"
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      LP_NUM_THREADS: "2"
+    volumes:
+      - type: bind
+        source: ${KINEMA_CATALOG:?Set KINEMA_CATALOG to the catalog checkout}
+        target: /catalog
+        read_only: true
+    ports:
+      - "127.0.0.1:${RVIZ_PORT:-16080}:6080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:6080/vnc.html"]
+      interval: 2s
+      timeout: 1s
+      retries: 20

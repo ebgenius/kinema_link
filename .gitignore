@@ -10,3 +10,9 @@ src/*/wheels/
 
 # Built by tools/dev.py build.
 dist/
+
+# Local development files
+.uv-cache/
+.blender-test-extensions/
+.blender-test-config/
+.verification/
